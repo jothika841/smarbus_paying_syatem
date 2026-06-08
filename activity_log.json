@@ -1,0 +1,26 @@
+from flask import Flask, jsonify
+import serial
+import json
+import threading
+
+app = Flask(__name__)
+latest_rfid = {}
+ser = None
+
+def read_serial():
+    global latest_rfid, ser
+    ser = serial.Serial('COM3', 9600, timeout=1)
+    while True:
+        line = ser.readline().decode(errors="ignore").strip()
+        if line.startswith("{") and line.endswith("}"):
+            latest_rfid = json.loads(line)
+
+@app.route("/rfid")
+def get_rfid():
+    if latest_rfid:
+        return jsonify(latest_rfid)
+    return jsonify({"status": "waiting", "message": "Scan RFID card"})
+
+if __name__ == "__main__":
+    threading.Thread(target=read_serial, daemon=True).start()
+    app.run(debug=True, use_reloader=False)

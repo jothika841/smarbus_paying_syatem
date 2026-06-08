@@ -1,0 +1,593 @@
+// ==================== GLOBAL STATE ====================
+let currentUser = null;
+let lastCard = null;
+let routes = [];
+let userCards = [];
+let pollingInterval = null;
+
+// ==================== INITIALIZATION ====================
+document.addEventListener('DOMContentLoaded', function() {
+    initializeApp();
+});
+
+function initializeApp() {
+    checkLoginStatus();
+    loadRoutes();
+    startPolling();
+    setupEventListeners();
+    
+    // Set default values
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const travelDateInput = document.getElementById('travelDate');
+    if (travelDateInput) {
+        travelDateInput.value = tomorrow.toISOString().slice(0, 16);
+    }
+}
+
+function setupEventListeners() {
+    // Add enter key support for login
+    document.getElementById('password')?.addEventListener('keypress', function(e) {
+        if (e.key === 'Enter') {
+            login();
+        }
+    });
+    
+    // Real-time fare calculation on route selection
+    document.getElementById('bookingSource')?.addEventListener('change', calculateFare);
+    document.getElementById('bookingDestination')?.addEventListener('change', calculateFare);
+}
+
+// ==================== POLLING SYSTEM ====================
+function startPolling() {
+    // Poll more frequently for better real-time experience
+    pollingInterval = setInterval(() => {
+        checkLastCard();
+        checkSerialStatus();
+    }, 500); // Check every 500ms
+}
+
+// ==================== API CALLS ====================
+async function fetchAPI(endpoint, options = {}) {
+    try {
+        const response = await fetch(endpoint, {
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            ...options
+        });
+        return await response.json();
+    } catch (error) {
+        console.error('API Error:', error);
+        showToast('Network error occurred', 'error');
+        return null;
+    }
+}
+
+// ==================== RFID FUNCTIONS ====================
+async function checkLastCard() {
+    const data = await fetchAPI('/api/last-card');
+    
+    if (data && data.status !== 'no_card') {
+        updateCardDisplay(data);
+        
+        // If this is a new card, show notification
+        if (lastCard !== data.uid) {
+            lastCard = data.uid;
+            showToast(`Card detected: ${data.uid}`, 'success');
+            
+            // Play a subtle sound notification (browser compatible)
+            playNotificationSound();
+        }
+    }
+}
+
+function updateCardDisplay(data) {
+    // Update status bar
+    document.getElementById('lastCardDisplay').textContent = data.uid;
+    document.getElementById('lastCardTime').textContent = data.time_str || 'Just now';
+    
+    // Update main card display
+    const cardDisplay = document.getElementById('cardDisplay');
+    cardDisplay.innerHTML = `
+        <div class="card-display-icon">📇</div>
+        <div class="card-display-text">Card Detected!</div>
+        <div class="uid">${data.uid}</div>
+        <div class="time">
+            <span>🕐 ${data.time_str || new Date().toLocaleTimeString()}</span>
+            <span style="margin-left: 15px;">⏱️ ${data.time_ago || 'just now'}</span>
+        </div>
+    `;
+    
+    // Add animation class
+    cardDisplay.style.animation = 'none';
+    cardDisplay.offsetHeight; // Trigger reflow
+    cardDisplay.style.animation = 'pulse 1s';
+}
+
+async function checkSerialStatus() {
+    const data = await fetchAPI('/api/serial/status');
+    
+    if (data) {
+        const statusDot = document.getElementById('serialStatus');
+        statusDot.className = `status-dot ${data.connected ? 'connected' : 'disconnected'}`;
+        document.getElementById('serialPort').textContent = data.port;
+    }
+}
+
+// ==================== AUTHENTICATION ====================
+async function checkLoginStatus() {
+    const data = await fetchAPI('/api/me');
+    
+    if (data && data.email) {
+        currentUser = data.email;
+        document.getElementById('userName').textContent = `Welcome, ${data.name || data.email}`;
+        document.getElementById('authSection').style.display = 'none';
+        document.getElementById('dashboard').style.display = 'block';
+        document.getElementById('logoutBtn').style.display = 'block';
+        
+        // Load user data
+        await Promise.all([
+            loadUserCards(),
+            loadWalletBalance(),
+            loadUserBookings(),
+            loadTripHistory()
+        ]);
+    }
+}
+
+async function login() {
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    
+    if (!email || !password) {
+        showToast('Please enter email and password', 'error');
+        return;
+    }
+    
+    if (!email.endsWith('@gmail.com')) {
+        showToast('Please use a Gmail address', 'error');
+        return;
+    }
+    
+    const data = await fetchAPI('/api/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password })
+    });
+    
+    if (data && data.success) {
+        showToast('Login successful!', 'success');
+        await checkLoginStatus();
+        clearAuthForm();
+    } else {
+        showToast(data?.error || 'Login failed', 'error');
+    }
+}
+
+async function register() {
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    const name = document.getElementById('name').value.trim() || email.split('@')[0];
+    
+    if (!email || !password) {
+        showToast('Please fill all fields', 'error');
+        return;
+    }
+    
+    if (!email.endsWith('@gmail.com')) {
+        showToast('Please use a Gmail address', 'error');
+        return;
+    }
+    
+    const data = await fetchAPI('/api/register', {
+        method: 'POST',
+        body: JSON.stringify({ email, password, name })
+    });
+    
+    if (data && data.success) {
+        showToast('Registration successful! Please login.', 'success');
+        clearAuthForm();
+    } else {
+        showToast(data?.error || 'Registration failed', 'error');
+    }
+}
+
+async function logout() {
+    await fetchAPI('/api/logout', { method: 'POST' });
+    location.reload();
+}
+
+function clearAuthForm() {
+    document.getElementById('email').value = '';
+    document.getElementById('password').value = '';
+    document.getElementById('name').value = '';
+}
+
+// ==================== CARD MANAGEMENT ====================
+async function registerCard() {
+    if (!lastCard) {
+        showToast('Please tap a card first', 'error');
+        return;
+    }
+    
+    const name = document.getElementById('cardName').value.trim() || `Card-${lastCard.slice(-4)}`;
+    
+    const data = await fetchAPI('/api/cards/register', {
+        method: 'POST',
+        body: JSON.stringify({ uid: lastCard, name })
+    });
+    
+    if (data && data.success) {
+        showToast('Card registered successfully!', 'success');
+        await loadUserCards();
+        document.getElementById('cardName').value = '';
+    } else {
+        showToast(data?.error || 'Registration failed', 'error');
+    }
+}
+
+async function loadUserCards() {
+    const cards = await fetchAPI('/api/cards/my');
+    
+    if (cards) {
+        userCards = cards;
+        displayUserCards(cards);
+        updateCardSelects(cards);
+    }
+}
+
+function displayUserCards(cards) {
+    const container = document.getElementById('myCards');
+    
+    if (!cards || cards.length === 0) {
+        container.innerHTML = '<p class="loading">No cards registered yet</p>';
+        return;
+    }
+    
+    let html = '';
+    cards.forEach(card => {
+        html += `
+            <div class="card-item">
+                <div class="card-item-name">${card.name || 'Unnamed Card'}</div>
+                <div class="card-item-uid">${card.uid}</div>
+                <div style="font-size: 12px; margin-top: 5px; opacity: 0.8;">
+                    Registered: ${new Date(card.registered_at).toLocaleDateString()}
+                </div>
+            </div>
+        `;
+    });
+    
+    container.innerHTML = html;
+}
+
+function updateCardSelects(cards) {
+    const walletSelect = document.getElementById('walletCardSelect');
+    const bookingSelect = document.getElementById('bookingCardSelect');
+    
+    let options = '<option value="">Select a card</option>';
+    
+    cards.forEach(card => {
+        options += `<option value="${card.uid}">${card.name || card.uid}</option>`;
+    });
+    
+    if (walletSelect) walletSelect.innerHTML = options;
+    if (bookingSelect) bookingSelect.innerHTML = options;
+}
+
+// ==================== WALLET FUNCTIONS ====================
+async function loadWalletBalance() {
+    const data = await fetchAPI('/api/wallet');
+    
+    if (data) {
+        document.getElementById('walletBalance').textContent = `₹${data.total_balance?.toFixed(2) || '0.00'}`;
+    }
+}
+
+async function addMoney() {
+    const cardUid = document.getElementById('walletCardSelect').value;
+    const amount = parseFloat(document.getElementById('addAmount').value);
+    
+    if (!cardUid) {
+        showToast('Please select a card', 'error');
+        return;
+    }
+    
+    if (!amount || amount < 10) {
+        showToast('Please enter a valid amount (minimum ₹10)', 'error');
+        return;
+    }
+    
+    const data = await fetchAPI('/api/wallet/add', {
+        method: 'POST',
+        body: JSON.stringify({ card_uid: cardUid, amount })
+    });
+    
+    if (data && data.success) {
+        showToast(`₹${amount} added successfully!`, 'success');
+        await loadWalletBalance();
+        document.getElementById('addAmount').value = '';
+    } else {
+        showToast(data?.error || 'Failed to add money', 'error');
+    }
+}
+
+// ==================== ROUTES FUNCTIONS ====================
+async function loadRoutes() {
+    const data = await fetchAPI('/api/routes');
+    
+    if (data) {
+        routes = data;
+        populateRouteSelects(data);
+    }
+}
+
+function populateRouteSelects(routes) {
+    const sourceSelect = document.getElementById('bookingSource');
+    const destSelect = document.getElementById('bookingDestination');
+    
+    // Get unique sources and destinations
+    const sources = [...new Set(routes.map(r => r.source))];
+    const destinations = [...new Set(routes.map(r => r.destination))];
+    
+    let sourceOptions = '<option value="">Select source</option>';
+    let destOptions = '<option value="">Select destination</option>';
+    
+    sources.forEach(s => {
+        sourceOptions += `<option value="${s}">${s}</option>`;
+    });
+    
+    destinations.forEach(d => {
+        destOptions += `<option value="${d}">${d}</option>`;
+    });
+    
+    sourceSelect.innerHTML = sourceOptions;
+    destSelect.innerHTML = destOptions;
+}
+
+function calculateFare() {
+    const source = document.getElementById('bookingSource').value;
+    const dest = document.getElementById('bookingDestination').value;
+    const fareDisplay = document.getElementById('fareDisplay');
+    
+    if (!source || !dest) {
+        fareDisplay.innerHTML = '';
+        fareDisplay.style.display = 'none';
+        return;
+    }
+    
+    const route = routes.find(r => r.source === source && r.destination === dest);
+    
+    if (route) {
+        fareDisplay.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span>Fare: <strong>₹${route.fare.toFixed(2)}</strong></span>
+                <span>Distance: ${route.distance}km</span>
+                <span>Duration: ${route.duration}min</span>
+            </div>
+        `;
+        fareDisplay.style.display = 'block';
+    } else {
+        fareDisplay.innerHTML = '<span>Route not available</span>';
+        fareDisplay.style.display = 'block';
+    }
+}
+
+// ==================== BOOKING FUNCTIONS ====================
+async function createBooking() {
+    const cardUid = document.getElementById('bookingCardSelect').value;
+    const source = document.getElementById('bookingSource').value;
+    const dest = document.getElementById('bookingDestination').value;
+    
+    if (!cardUid || !source || !dest) {
+        showToast('Please select card and route', 'error');
+        return;
+    }
+    
+    if (source === dest) {
+        showToast('Source and destination cannot be the same', 'error');
+        return;
+    }
+    
+    const data = await fetchAPI('/api/bookings/create', {
+        method: 'POST',
+        body: JSON.stringify({ 
+            card_uid: cardUid, 
+            source, 
+            destination: dest 
+        })
+    });
+    
+    if (data && data.success) {
+        showToast('Booking created successfully!', 'success');
+        await Promise.all([
+            loadUserBookings(),
+            loadWalletBalance()
+        ]);
+        
+        // Reset form
+        document.getElementById('bookingSource').value = '';
+        document.getElementById('bookingDestination').value = '';
+        document.getElementById('fareDisplay').innerHTML = '';
+    } else {
+        showToast(data?.error || 'Booking failed', 'error');
+    }
+}
+
+async function loadUserBookings() {
+    const bookings = await fetchAPI('/api/bookings');
+    
+    if (bookings) {
+        displayUserBookings(bookings);
+    }
+}
+
+function displayUserBookings(bookings) {
+    const container = document.getElementById('myBookings');
+    
+    if (!bookings || bookings.length === 0) {
+        container.innerHTML = '<p class="loading">No bookings yet</p>';
+        return;
+    }
+    
+    let html = '';
+    bookings.slice(0, 5).forEach(booking => {
+        const statusClass = booking.status === 'approved' ? 'badge-approved' : 'badge-pending';
+        
+        html += `
+            <div class="booking-item">
+                <div class="booking-route">
+                    ${booking.source} → ${booking.destination}
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                    <span class="booking-fare">₹${booking.fare?.toFixed(2)}</span>
+                    <span class="badge ${statusClass}">${booking.status}</span>
+                </div>
+                <div style="font-size: 12px; color: #666; margin-top: 8px;">
+                    ${new Date(booking.created_at).toLocaleString()}
+                </div>
+            </div>
+        `;
+    });
+    
+    container.innerHTML = html;
+}
+
+// ==================== TRIP HISTORY ====================
+async function loadTripHistory() {
+    const trips = await fetchAPI('/api/trips/history');
+    
+    if (trips) {
+        displayTripHistory(trips);
+    }
+}
+
+function displayTripHistory(trips) {
+    const container = document.getElementById('tripHistory');
+    
+    if (!trips || trips.length === 0) {
+        container.innerHTML = '<p class="loading">No trip history</p>';
+        return;
+    }
+    
+    let html = '<table class="table"><thead><tr><th>Date</th><th>Route</th><th>Fare</th><th>Status</th></tr></thead><tbody>';
+    
+    trips.slice(0, 10).forEach(trip => {
+        const date = new Date(trip.start_time).toLocaleDateString();
+        const route = `${trip.source || '?'} → ${trip.destination || '?'}`;
+        const fare = trip.fare ? `₹${trip.fare.toFixed(2)}` : '-';
+        const statusClass = trip.status === 'completed' ? 'badge-approved' : 'badge-pending';
+        
+        html += `
+            <tr>
+                <td>${date}</td>
+                <td>${route}</td>
+                <td>${fare}</td>
+                <td><span class="badge ${statusClass}">${trip.status}</span></td>
+            </tr>
+        `;
+    });
+    
+    html += '</tbody></table>';
+    container.innerHTML = html;
+}
+
+// ==================== TAB SWITCHING ====================
+function switchTab(tabName) {
+    // Update tab buttons
+    document.querySelectorAll('.tab').forEach(tab => {
+        tab.classList.remove('active');
+    });
+    event.target.closest('.tab').classList.add('active');
+    
+    // Update tab content
+    document.querySelectorAll('.tab-content').forEach(content => {
+        content.classList.remove('active');
+    });
+    document.getElementById(tabName + 'Tab').classList.add('active');
+    
+    // Load tab-specific data
+    switch(tabName) {
+        case 'wallet':
+            loadWalletBalance();
+            break;
+        case 'cards':
+            loadUserCards();
+            break;
+        case 'booking':
+            loadUserBookings();
+            break;
+        case 'history':
+            loadTripHistory();
+            break;
+    }
+}
+
+// ==================== UTILITY FUNCTIONS ====================
+function showToast(message, type = 'info') {
+    const toast = document.getElementById('toast');
+    toast.textContent = message;
+    toast.className = `toast ${type}`;
+    toast.classList.add('show');
+    
+    setTimeout(() => {
+        toast.classList.remove('show');
+    }, 3000);
+}
+
+function playNotificationSound() {
+    // Create a subtle beep sound using Web Audio API
+    try {
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const oscillator = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+        
+        oscillator.frequency.value = 800;
+        gainNode.gain.value = 0.1;
+        
+        oscillator.start();
+        oscillator.stop(audioContext.currentTime + 0.1);
+    } catch (e) {
+        // Silently fail if audio is not supported
+    }
+}
+
+function formatDate(dateString) {
+    const date = new Date(dateString);
+    const now = new Date();
+    const diff = now - date;
+    
+    // Less than 1 minute
+    if (diff < 60000) {
+        return 'Just now';
+    }
+    
+    // Less than 1 hour
+    if (diff < 3600000) {
+        const minutes = Math.floor(diff / 60000);
+        return `${minutes} minute${minutes > 1 ? 's' : ''} ago`;
+    }
+    
+    // Today
+    if (date.toDateString() === now.toDateString()) {
+        return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    
+    // This week
+    const weekAgo = new Date(now.setDate(now.getDate() - 7));
+    if (date > weekAgo) {
+        return date.toLocaleDateString([], { weekday: 'short' });
+    }
+    
+    // Default
+    return date.toLocaleDateString();
+}
+
+// Clean up on page unload
+window.addEventListener('beforeunload', function() {
+    if (pollingInterval) {
+        clearInterval(pollingInterval);
+    }
+});

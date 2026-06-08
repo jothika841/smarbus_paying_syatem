@@ -1,0 +1,29 @@
+[
+    {
+        "id": 1,
+        "name": "City Center - Airport",
+        "from": "City Center",
+        "to": "Airport",
+        "fare": 50,
+        "duration": "45 mins",
+        "distance": "15 km"
+    },
+    {
+        "id": 2,
+        "name": "Railway Station - Mall",
+        "from": "Railway Station",
+        "to": "City Mall",
+        "fare": 75,
+        "duration": "30 mins",
+        "distance": "10 km"
+    },
+    {
+        "id": 3,
+        "name": "University - Tech Park",
+        "from": "University",
+        "to": "Tech Park",
+        "fare": 100,
+        "duration": "60 mins",
+        "distance": "20 km"
+    }
+]

@@ -1,0 +1,18 @@
+[
+    {
+        "id": 1,
+        "number": "BUS001",
+        "capacity": 40,
+        "driver": "John Driver",
+        "route_id": 1,
+        "status": "active"
+    },
+    {
+        "id": 2,
+        "number": "BUS002",
+        "capacity": 35,
+        "driver": "Jane Driver",
+        "route_id": 2,
+        "status": "active"
+    }
+]
